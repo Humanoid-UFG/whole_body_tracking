@@ -9,6 +9,7 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import os
 import numpy as np
 import torch
 
@@ -75,8 +76,15 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene):
     import wandb
 
     api = wandb.Api()
-    artifact = api.artifact(registry_name)
-    motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
+    try:
+        artifact = api.artifact(registry_name)
+        motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
+    except Exception as e:
+        print(f"[ERROR]: Could not load artifact '{registry_name}' from wandb.")
+        print(f"[ERROR]: Error: {e}")
+        print(f"[INFO]: Expected format: 'entity/project/artifact_name:alias' or 'entity/artifact_name:alias'")
+        print(f"[INFO]: Example: 'marcospaulo2-federal-university-of-goi-s/csv_to_npz/dance2_subject1:latest'")
+        raise
 
     motion = MotionLoader(
         motion_file,
@@ -110,6 +118,9 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene):
 def main():
     sim_cfg = sim_utils.SimulationCfg(device=args_cli.device)
     sim_cfg.dt = 0.02
+    # Configure log directory
+    log_dir = os.path.expanduser("~/Documents/logs_whole_body_tracking")
+    sim_cfg.log_dir = log_dir
     sim = SimulationContext(sim_cfg)
 
     scene_cfg = ReplayMotionsSceneCfg(num_envs=1, env_spacing=2.0)

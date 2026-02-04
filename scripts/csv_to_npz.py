@@ -10,6 +10,7 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import os
 import numpy as np
 
 from isaaclab.app import AppLauncher
@@ -307,8 +308,13 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene, joi
             print(f"[INFO]: Logging motion to wandb: {COLLECTION}")
             REGISTRY = "motions"
             logged_artifact = run.log_artifact(artifact_or_path="/tmp/motion.npz", name=COLLECTION, type=REGISTRY)
-            run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
-            print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
+            try:
+                run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
+                print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
+            except NotImplementedError:
+                print(f"[WARNING]: link_artifact not supported in this wandb version. Artifact logged but not linked to registry.")
+            except Exception as e:
+                print(f"[WARNING]: Could not link artifact to registry: {e}")
 
 
 def main():
@@ -316,6 +322,9 @@ def main():
     # Load kit helper
     sim_cfg = sim_utils.SimulationCfg(device=args_cli.device)
     sim_cfg.dt = 1.0 / args_cli.output_fps
+    # Configure log directory
+    log_dir = os.path.expanduser("~/Documents/logs_whole_body_tracking")
+    sim_cfg.log_dir = log_dir
     sim = SimulationContext(sim_cfg)
     # Design scene
     scene_cfg = ReplayMotionsSceneCfg(num_envs=1, env_spacing=2.0)

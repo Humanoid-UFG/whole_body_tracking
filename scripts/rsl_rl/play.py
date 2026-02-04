@@ -42,6 +42,7 @@ import gymnasium as gym
 import os
 import pathlib
 import torch
+import yaml
 
 from rsl_rl.runners import OnPolicyRunner
 
@@ -109,6 +110,48 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print(f"[INFO] Loading experiment from directory: {log_root_path}")
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+        
+        # Load motion_file from saved config if not provided via CLI
+        if args_cli.motion_file is None:
+            env_config_path = os.path.join(os.path.dirname(resume_path), "params", "env.yaml")
+            if os.path.exists(env_config_path):
+                try:
+                    with open(env_config_path, "r") as f:
+                        env_config = yaml.safe_load(f)
+                        if "commands" in env_config and "motion" in env_config["commands"]:
+                            motion_file = env_config["commands"]["motion"].get("motion_file")
+                            if motion_file:
+                                # Check if file exists, if not try to find it in artifacts directory
+                                if os.path.exists(motion_file):
+                                    env_cfg.commands.motion.motion_file = motion_file
+                                    print(f"[INFO]: Loaded motion_file from config: {motion_file}")
+                                else:
+                                    # Try to find in artifacts directory relative to project root
+                                    # Get project root (assuming we're in whole_body_tracking directory)
+                                    script_dir = os.path.dirname(os.path.abspath(__file__))
+                                    project_root = os.path.dirname(os.path.dirname(script_dir))
+                                    artifacts_dir = os.path.join(project_root, "artifacts")
+                                    
+                                    if os.path.exists(artifacts_dir):
+                                        # Extract artifact name from path (e.g., dance2_subject1:v0)
+                                        artifact_name = os.path.basename(os.path.dirname(motion_file))
+                                        potential_path = os.path.join(artifacts_dir, artifact_name, "motion.npz")
+                                        if os.path.exists(potential_path):
+                                            env_cfg.commands.motion.motion_file = potential_path
+                                            print(f"[INFO]: Found motion_file in artifacts: {potential_path}")
+                                        else:
+                                            print(f"[WARNING]: motion_file from config not found: {motion_file}")
+                                            print(f"[WARNING]: Also checked: {potential_path}")
+                                    else:
+                                        print(f"[WARNING]: motion_file from config not found: {motion_file}")
+                                        print(f"[WARNING]: Artifacts directory not found: {artifacts_dir}")
+                except Exception as e:
+                    print(f"[WARNING]: Could not load motion_file from config: {e}")
+            else:
+                print(f"[WARNING]: Config file not found: {env_config_path}")
+        else:
+            env_cfg.commands.motion.motion_file = args_cli.motion_file
+            print(f"[INFO]: Using motion_file from CLI: {args_cli.motion_file}")
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
@@ -143,17 +186,34 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # export policy to onnx/jit
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
+    
+    # Extract the neural network module
+    # we do this in a try-except to maintain backwards compatibility.
+    try:
+        # version 2.3 onwards
+        policy_nn = ppo_runner.alg.policy
+    except AttributeError:
+        # version 2.2 and below
+        policy_nn = ppo_runner.alg.actor_critic
+    
+    # Extract the normalizer
+    if hasattr(policy_nn, "actor_obs_normalizer"):
+        normalizer = policy_nn.actor_obs_normalizer
+    elif hasattr(policy_nn, "student_obs_normalizer"):
+        normalizer = policy_nn.student_obs_normalizer
+    else:
+        normalizer = None
 
     export_motion_policy_as_onnx(
         env.unwrapped,
         ppo_runner.alg.policy,
-        normalizer=ppo_runner.obs_normalizer,
+        normalizer=normalizer,
         path=export_model_dir,
         filename="policy.onnx",
     )
     attach_onnx_metadata(env.unwrapped, args_cli.wandb_path if args_cli.wandb_path else "none", export_model_dir)
     # reset environment
-    obs, _ = env.get_observations()
+    obs = env.get_observations()
     timestep = 0
     # simulate environment
     while simulation_app.is_running():
